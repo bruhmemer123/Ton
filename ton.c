@@ -12,6 +12,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/types.h>
 #include <string.h>
@@ -20,6 +21,7 @@
 #define TON_VERSION "0.0.1"
 #define TON_TAB_STOP 8
 enum editorKey{
+	BACKSPACE=127,
 	ARROW_LEFT=1000,
 	ARROW_RIGHT,
 	ARROW_UP,
@@ -145,7 +147,7 @@ int editorRowCxToRx(erow *row,int cx){
 	int j;
 	for(j=0;j<cx;j++){
 		if(row->chars[j]=='\t'){
-			rx+=(TON_TAB_STOP-1)-(TON_TAB_STOP%8);
+			rx+=(TON_TAB_STOP-1)-(rx%8);
 		}
 		rx++;
 	}
@@ -190,7 +192,7 @@ void editorAppendRow(char *s,size_t len){
 }
 
 void editorRowInsertChar(erow *row,int at,int c){
-	if(at<0||at<row->size) at=row->size;
+	if(at<0||at>row->size) at=row->size;
 	row->chars=realloc(row->chars,row->size+2);
 	memmove(&row->chars[at+1],&row->chars[at],row->size-at+1);
 	row->size++;
@@ -208,8 +210,25 @@ void editorInsertChar(int c){
 	E.cx++;
 }
 
-//file_I/O
+//file I/O
+char *editorRowsToString(int *buflen){
+	int totlen=0;
+	int j;
+	for(j=0;j<E.numrows;j++){
+		totlen+=E.row[j].size+1;
+	}
+	*buflen=totlen;
 
+	char *buf=malloc(totlen);
+	char *p=buf;
+	for(j=0;j<E.numrows;j++){
+		memcpy(p,E.row[j].chars,E.row[j].size);
+		p+=E.row[j].size;
+		*p='\n';
+		p++;
+	}
+	return buf;
+}
 void editorOpen(char *filename){
 	free(E.filename);
 	E.filename=strdup(filename);
@@ -229,6 +248,18 @@ void editorOpen(char *filename){
 	fclose(fp);
 }
 
+void editorSave(){
+	if(E.filename==NULL) return;
+
+	int len;
+	char *buf=editorRowsToString(&len);
+
+	int fd=open(E.filename,O_RDWR|O_CREAT,0644);
+	ftruncate(fd,len);
+	write(fd,buf,len);
+	close(fd);
+	free(buf);
+}
 
 //append buffer
 struct abuf{
@@ -401,11 +432,17 @@ void editorMoveCursor(int key){
 void editorProcessKeypress(){
 	int c=editorReadKey();
 	switch(c){
+		case '\r':
+			//todo
+			break;
 		case CTRL_KEY('q'):
 			write(STDOUT_FILENO,"\x1b[2J", 4);
         		write(STDOUT_FILENO,"\x1b[H", 3);
 			exit(0);
 			break;
+		case CTRL_KEY('s'):
+			editorSave();
+			break;	
 		case PAGE_UP:
     		case PAGE_DOWN:
       			{
@@ -420,11 +457,21 @@ void editorProcessKeypress(){
     		case END_KEY:
      			E.cx = E.screencols - 1;
 	      		break;
+
+		case BACKSPACE:
+		case CTRL_KEY('h'):
+		case DEL_KEY:
+			//todo
+			break;	
 		case ARROW_LEFT:
 		case ARROW_RIGHT:
 		case ARROW_UP:
 		case ARROW_DOWN:
 			editorMoveCursor(c);
+			break;
+
+		case CTRL_KEY('l'):
+		case '\x1b':
 			break;	
 		default:
 			editorInsertChar(c);
