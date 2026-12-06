@@ -60,6 +60,8 @@ struct editorConfig E;
 //prototypes
 
 void editorSetStatusMessage(const char *fmt,...);
+void editorRefreshScreen();
+char *editorPrompt(char *prompt);
 
 //terminal
 void die(const char *s){
@@ -157,6 +159,19 @@ int editorRowCxToRx(erow *row,int cx){
 		rx++;
 	}
 	return rx;
+}
+
+int editorRowRxToCx(erow *row,int rx){
+	int cur_rx=0;
+	int cx;
+	for(cx=0;cx<row->size;cx++){
+		if(row->chars[cx]=='\t'){     
+                        cur_rx+=(TON_TAB_STOP-1)-(cur_rx%8);
+                }     
+                cur_rx++;
+		if(cur_rx>rx) return cx;	
+	}
+	return cx;
 }
 
 void editorUpdateRow(erow *row){
@@ -322,7 +337,13 @@ void editorOpen(char *filename){
 }
 
 void editorSave(){
-	if(E.filename==NULL) return;
+	if(E.filename==NULL){
+		E.filename=editorPrompt("Save as: %s (ESC to cancel)");
+		if(E.filename==NULL){
+			editorSetStatusMessage("Save Aborted");
+			return;
+		}
+	}
 
 	int len;
 	char *buf=editorRowsToString(&len);
@@ -343,6 +364,25 @@ void editorSave(){
 	free(buf);
 	editorSetStatusMessage("Can't save I/O error:%s",strerror(errno));
 
+}
+
+//find
+
+void editorFind(){
+	char *query=editorPrompt("Search: %s (ESC to cancel)");
+	if(query==NULL) return;
+	int i;
+	for(i=0;i<E.numrows;i++){
+		erow *row=&E.row[i];
+		char *match=strstr(row->render,query);
+		if(match){
+			E.cy=i;
+			E.cx=editorRowRxToCx(row,match-row->render);
+			E.rowoff=E.numrows;
+			break;
+		}
+	}
+	free(query);
 }
 
 //append buffer
@@ -474,6 +514,42 @@ void editorSetStatusMessage(const char *fmt,...){
 
 //input
 
+char *editorPrompt(char *prompt){
+	size_t bufsize=128;
+	char *buf=malloc(bufsize);
+
+	size_t buflen=0;
+	buf[0]='\0';
+	
+	while(1){
+		editorSetStatusMessage(prompt,buf);
+		editorRefreshScreen();
+		int c=editorReadKey();
+		if(c==DEL_KEY||c==CTRL_KEY('h')||c==BACKSPACE){
+			if(buflen!=0) buf[--buflen]='\0';
+		}
+		else if(c=='\x1b'){
+			editorSetStatusMessage("",0);
+			free(buf);
+			return NULL;
+		}
+		else if(c=='\r'){
+			if(buflen!=0){
+				editorSetStatusMessage("",0);
+				return buf;
+			}
+		}
+		else if(!iscntrl(c)&&c<128){
+			if(buflen==bufsize-1){
+				bufsize*=2;
+				buf=realloc(buf,bufsize);
+			}
+			buf[buflen++]=c;
+			buf[buflen]='\0';
+		}
+	}
+}
+
 void editorMoveCursor(int key){
 	erow *row=(E.cy>=E.numrows)?NULL:&E.row[E.cy];
 
@@ -551,6 +627,10 @@ void editorProcessKeypress(){
      			E.cx = E.screencols - 1;
 	      		break;
 
+		case CTRL_KEY('f'):
+                        editorFind();
+                        break;	
+
 		case BACKSPACE:
 		case CTRL_KEY('h'):
 		case DEL_KEY:
@@ -598,7 +678,7 @@ int main(int argc,char *argv[]){
 	if(argc>=2){
 		editorOpen(argv[1]);
 	}
-	editorSetStatusMessage("HELP: Ctrl-S=save | Ctrl-Q = quit");
+	editorSetStatusMessage("HELP: Ctrl-S=save | Ctrl-Q = quit | Ctrl-F= find");
 	while (1) {
     		editorRefreshScreen();
 		editorProcessKeypress();
