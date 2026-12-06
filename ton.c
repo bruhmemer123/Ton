@@ -20,6 +20,7 @@
 #define CTRL_KEY(k) ((k) & 0x1f)
 #define TON_VERSION "0.0.1"
 #define TON_TAB_STOP 8
+#define KILO_QUIT_TIMES 2
 enum editorKey{
 	BACKSPACE=127,
 	ARROW_LEFT=1000,
@@ -33,7 +34,6 @@ enum editorKey{
 	PAGE_DOWN
 };
 //data
-
 typedef struct erow {
 	int size;
 	int rsize;
@@ -49,12 +49,17 @@ struct editorConfig {
 	int screencols;
 	int numrows;
 	erow *row;
+	int dirty;
 	char *filename;
 	char statusmsg[80];
 	time_t statusmsg_time;
 	struct termios orig_termios;
 };
 struct editorConfig E;
+
+//prototypes
+
+void editorSetStatusMessage(const char *fmt,...);
 
 //terminal
 void die(const char *s){
@@ -176,10 +181,13 @@ void editorUpdateRow(erow *row){
 	row->rsize=index;
 }
 
-void editorAppendRow(char *s,size_t len){
-	E.row=realloc(E.row,sizeof(erow)*(E.numrows+1));
+void editorInsertRow(int at,char *s,size_t len){
+	if(at<0||at>E.numrows) return;
 	
-	int at=E.numrows;
+	E.row=realloc(E.row,sizeof(erow)*(E.numrows+1));
+	memmove(&E.row[at+1],&E.row[at],sizeof(erow)*(E.numrows-at));
+	
+
 	E.row[at].size=len;
 	E.row[at].chars=malloc(len+1);
 	memcpy(E.row[at].chars,s,len);
@@ -189,6 +197,20 @@ void editorAppendRow(char *s,size_t len){
 	E.row[at].render=NULL;
 	editorUpdateRow(&E.row[at]);
 	E.numrows++;
+	E.dirty++;
+}
+
+void editorFreeRow(erow *row){
+	free(row->render);
+	free(row->chars);
+}
+
+void editorDeleteRow(int at){
+	if(at<0||at>=E.numrows) return;
+	editorFreeRow(&E.row[at]);
+	memmove(&E.row[at],&E.row[at+1],sizeof(erow)*(E.numrows-at+1));
+	E.numrows--;
+	E.dirty++;
 }
 
 void editorRowInsertChar(erow *row,int at,int c){
@@ -198,16 +220,66 @@ void editorRowInsertChar(erow *row,int at,int c){
 	row->size++;
 	row->chars[at]=c;
 	editorUpdateRow(row);
+	E.dirty++;
+}
+
+void editorRowAppendString(erow *row,char *s,size_t len){
+	row->chars=realloc(row->chars,row->size+len+1);
+	memcpy(&row->chars[row->size],s,len);
+	row->size+=len;
+	row->chars[row->size]='\0';
+	editorUpdateRow(row);
+	E.dirty++;
+}
+
+void editorRowDeleteChar(erow *row,int at){
+	if(at<0||at>=row->size) return;
+        memmove(&row->chars[at],&row->chars[at+1],row->size-at);
+        row->size--;
+        editorUpdateRow(row);
+        E.dirty++;
 }
 
 //editor operations
 
 void editorInsertChar(int c){
 	if(E.cy==E.numrows){
-		editorAppendRow("",0);
+		editorInsertRow(E.cy,"",0);
 	}
 	editorRowInsertChar(&E.row[E.cy],E.cx,c);
 	E.cx++;
+}
+
+void editorInsertNewline(){
+	if(E.cx==0){
+		editorInsertRow(E.cy,"",0);
+	}
+	else{
+		erow *row=&E.row[E.cy];
+		editorInsertRow(E.cy+1,&row->chars[E.cx],row->size-E.cx);
+		row=&E.row[E.cy];
+		row->size=E.cx;
+		row->chars[row->size]='\0';
+		editorUpdateRow(row);
+	}
+	E.cy++;
+	E.cx=0;
+}
+
+void editorDeleteChar(){
+	if(E.cy==E.numrows) return;
+	if(E.cx==0&&E.cy==0) return;
+	erow *row=&E.row[E.cy];
+	if(E.cx>0){
+		editorRowDeleteChar(row,E.cx-1);
+		E.cx--;
+	}else{
+		E.cx=E.row[E.cy-1].size;
+		editorRowAppendString(&E.row[E.cy-1],row->chars,row->size);
+		editorDeleteRow(E.cy);
+		E.cy--;
+
+	}
 }
 
 //file I/O
@@ -242,10 +314,11 @@ void editorOpen(char *filename){
     		while (linelen > 0 && (line[linelen - 1] == '\n' ||
                            line[linelen - 1] == '\r'))
       		linelen--;
-	editorAppendRow(line,linelen);
+	editorInsertRow(E.numrows,line,linelen);
 	}
 	free(line);
 	fclose(fp);
+	E.dirty=0;
 }
 
 void editorSave(){
@@ -255,10 +328,21 @@ void editorSave(){
 	char *buf=editorRowsToString(&len);
 
 	int fd=open(E.filename,O_RDWR|O_CREAT,0644);
-	ftruncate(fd,len);
-	write(fd,buf,len);
-	close(fd);
+	if(fd!=-1){
+		if(ftruncate(fd,len)!=-1){
+			if(write(fd,buf,len)==len){
+				close(fd);
+				free(buf);
+				E.dirty=0;
+				editorSetStatusMessage("%d bytes written to disk",len);
+				return;
+			}
+		}
+		close(fd);
+	}
 	free(buf);
+	editorSetStatusMessage("Can't save I/O error:%s",strerror(errno));
+
 }
 
 //append buffer
@@ -330,7 +414,9 @@ void editorDrawRows(struct abuf *ab) {
 void editorDrawStatusBar(struct abuf *ab){
 		abAppend(ab,"\x1b[7m",4);
 		char status[80],rstatus[80];
-		int len=snprintf(status,sizeof(status),"%.20s - %d lines",E.filename?E.filename:"[No Name]",E.numrows);
+		int len=snprintf(status,sizeof(status),"%.20s - %d lines %s",
+				E.filename?E.filename:"[No Name]",E.numrows,
+				E.dirty?"(modified)":"");
 		int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d",E.cy + 1, E.numrows);
 		if (len > E.screencols) len = E.screencols;
 		abAppend(ab, status, len);
@@ -430,12 +516,19 @@ void editorMoveCursor(int key){
 }
 
 void editorProcessKeypress(){
+	static int quit_times = KILO_QUIT_TIMES;
 	int c=editorReadKey();
 	switch(c){
 		case '\r':
-			//todo
+			editorInsertNewline();
 			break;
 		case CTRL_KEY('q'):
+			if (E.dirty && quit_times > 0) {
+				editorSetStatusMessage("WARNING!!! File has unsaved changes. "
+				"Press Ctrl-Q %d more times to quit.", quit_times);
+				quit_times--;
+ 				return;
+		       	}
 			write(STDOUT_FILENO,"\x1b[2J", 4);
         		write(STDOUT_FILENO,"\x1b[H", 3);
 			exit(0);
@@ -461,7 +554,8 @@ void editorProcessKeypress(){
 		case BACKSPACE:
 		case CTRL_KEY('h'):
 		case DEL_KEY:
-			//todo
+			if(c==DEL_KEY) editorMoveCursor(ARROW_RIGHT);
+			editorDeleteChar();
 			break;	
 		case ARROW_LEFT:
 		case ARROW_RIGHT:
@@ -477,6 +571,7 @@ void editorProcessKeypress(){
 			editorInsertChar(c);
 			break;
 	}
+	quit_times=KILO_QUIT_TIMES;
 }
 
 //init
@@ -487,6 +582,7 @@ void initEditor(){
 	E.rx=0;
 	E.numrows=0;
 	E.row=NULL;
+	E.dirty=0;
 	E.rowoff=0;
 	E.coloff=0;
 	E.filename=NULL;
@@ -502,7 +598,7 @@ int main(int argc,char *argv[]){
 	if(argc>=2){
 		editorOpen(argv[1]);
 	}
-	editorSetStatusMessage("HELP: Ctrl-Q = quit");
+	editorSetStatusMessage("HELP: Ctrl-S=save | Ctrl-Q = quit");
 	while (1) {
     		editorRefreshScreen();
 		editorProcessKeypress();
