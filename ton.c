@@ -21,6 +21,13 @@
 #define TON_VERSION "0.0.1"
 #define TON_TAB_STOP 8
 #define KILO_QUIT_TIMES 2
+
+enum editorMode{
+	MODE_NORMAL=0,
+	MODE_INSERT,
+	MODE_VISUAL
+};
+
 enum editorKey{
 	BACKSPACE=127,
 	ARROW_LEFT=1000,
@@ -54,6 +61,10 @@ struct editorConfig {
 	char statusmsg[80];
 	time_t statusmsg_time;
 	struct termios orig_termios;
+	int mode;
+	int sel_cx;
+	int sel_cy;
+	char *yank_buf;
 };
 struct editorConfig E;
 
@@ -515,8 +526,10 @@ void editorDrawRows(struct abuf *ab) {
 void editorDrawStatusBar(struct abuf *ab){
 		abAppend(ab,"\x1b[7m",4);
 		char status[80],rstatus[80];
-		int len=snprintf(status,sizeof(status),"%.20s - %d lines %s",
-				E.filename?E.filename:"[No Name]",E.numrows,
+		const char *mode_str = (E.mode==MODE_INSERT)?"-- INSERT --":
+				(E.mode==MODE_VISUAL)?"-- VISUAL --":"-- NORMAL --";	
+		int len=snprintf(status,sizeof(status),"[%s] %.20s - %d lines %s",
+				mode_str, E.filename?E.filename:"[No Name]",E.numrows,
 				E.dirty?"(modified)":"");
 		int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d",E.cy + 1, E.numrows);
 		if (len > E.screencols) len = E.screencols;
@@ -655,68 +668,113 @@ void editorMoveCursor(int key){
 	}
 }
 
-void editorProcessKeypress(){
-	static int quit_times = KILO_QUIT_TIMES;
-	int c=editorReadKey();
+void editorPaste(){}
+
+void editorCopy(){}
+
+void editorProcessInsertKey(int c){
+	if(c=='\x1b'){
+		E.mode=MODE_NORMAL;
+		if(E.cx>0) E.cx--;
+		return;	
+	}
 	switch(c){
 		case '\r':
 			editorInsertNewline();
 			break;
-		case CTRL_KEY('q'):
-			if (E.dirty && quit_times > 0) {
-				editorSetStatusMessage("WARNING!!! File has unsaved changes. "
-				"Press Ctrl-Q %d more times to quit.", quit_times);
-				quit_times--;
- 				return;
-		       	}
-			write(STDOUT_FILENO,"\x1b[2J", 4);
-        		write(STDOUT_FILENO,"\x1b[H", 3);
-			exit(0);
-			break;
-		case CTRL_KEY('s'):
-			editorSave();
-			break;	
-		case PAGE_UP:
-    		case PAGE_DOWN:
-      			{
-	        		int times = E.screenrows;
-        			while (times--)
-         				editorMoveCursor(c == PAGE_UP ? ARROW_UP : ARROW_DOWN);
-      			}
-	     		 break;
-		case HOME_KEY:
-      			E.cx = 0;
-      			break;
-    		case END_KEY:
-     			E.cx = E.screencols - 1;
-	      		break;
-
-		case CTRL_KEY('f'):
-                        editorFind();
-                        break;	
-
 		case BACKSPACE:
 		case CTRL_KEY('h'):
 		case DEL_KEY:
 			if(c==DEL_KEY) editorMoveCursor(ARROW_RIGHT);
 			editorDeleteChar();
 			break;	
+		case CTRL_KEY('l'):
+			break;	
+		default:
+			if(!iscntrl(c)&&c<128){
+				editorInsertChar(c);
+			}
+			break;
+	}
+}
+
+void editorProcessNormalKey(int c){
+	switch(c){
+		case 'i':
+			E.mode=MODE_INSERT;
+			break;
+		case 'v':
+			E.mode=MODE_VISUAL;
+			E.sel_cx=E.cx;
+			E.sel_cy=E.cy;
+			break;
+		case 'x':
+			if (E.cy < E.numrows && E.row[E.cy].size > 0) {
+                		editorMoveCursor(ARROW_RIGHT);
+                		editorDeleteChar();
+			}
+            		break;
+        	case 'p':
+			editorPaste();
+            		break;
+	
+	}
+}
+
+void editorProcessVisualKey(int c){}
+
+void editorProcessKeypress(){
+	static int quit_times = KILO_QUIT_TIMES;
+        int c=editorReadKey();
+
+	switch(c){
+		case CTRL_KEY('q'):
+                        if (E.dirty && quit_times > 0) {
+                                editorSetStatusMessage("WARNING!!! File has unsaved changes. "
+                                "Press Ctrl-Q %d more times to quit.", quit_times);
+                                quit_times--;
+                                return;
+                        }
+                        write(STDOUT_FILENO,"\x1b[2J", 4);
+                        write(STDOUT_FILENO,"\x1b[H", 3);
+                        exit(0);
+                        break;
+                case CTRL_KEY('s'):
+                        editorSave();
+                        break;  
+                case PAGE_UP:
+                case PAGE_DOWN: 
+                        {       
+                                int times = E.screenrows;
+                                while (times--)
+                                        editorMoveCursor(c == PAGE_UP ? ARROW_UP : ARROW_DOWN);
+                        }       
+                         break; 
+                case HOME_KEY:
+                        E.cx = 0;
+                        break;
+                case END_KEY:
+                        E.cx = E.screencols - 1;
+                        break;
 		case ARROW_LEFT:
 		case ARROW_RIGHT:
 		case ARROW_UP:
 		case ARROW_DOWN:
 			editorMoveCursor(c);
 			break;
-
-		case CTRL_KEY('l'):
-		case '\x1b':
-			break;	
-		default:
-			editorInsertChar(c);
+                case CTRL_KEY('f'):
+                        editorFind();
 			break;
+		default:
+			switch(E.mode){
+				case MODE_NORMAL: editorProcessNormalKey(c); break;
+				case MODE_INSERT: editorProcessInsertKey(c); break;
+				case MODE_VISUAL: editorProcessVisualKey(c); break;
+			}
 	}
 	quit_times=KILO_QUIT_TIMES;
 }
+
 
 //init
 
@@ -734,6 +792,10 @@ void initEditor(){
 	E.statusmsg_time=0;
 	if(getWindowSize(&E.screenrows,&E.screencols)==-1) die("getWindowSize");
 	E.screenrows-=2;
+	E.mode=MODE_NORMAL;
+	E.yank_buf=NULL;
+	E.sel_cy=0;
+	E.sel_cx=0;
 }
 
 int main(int argc,char *argv[]){
