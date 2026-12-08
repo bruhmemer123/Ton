@@ -287,6 +287,9 @@ void editorInsertNewline(){
 		editorInsertChar(prev->chars[i]);
 		i++;
 	}
+	if(prev->size>0&&prev->chars[prev->size-1]=='{'){
+		editorInsertChar('\t');
+	}
 }
 
 void editorDeleteChar(){
