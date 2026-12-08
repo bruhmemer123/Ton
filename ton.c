@@ -393,7 +393,7 @@ void editorFindCallback(char *query,int key){
 	if(query[0]=='\0') return;
 
 	if(last_match==-1) direction=1;
-	int current=last_match;
+	int current=(last_match==-1)?E.cy-1:last_match;
 
 	int i;
 	for(i=0;i<E.numrows;i++){
@@ -410,7 +410,10 @@ void editorFindCallback(char *query,int key){
 			last_match=current;
 			E.cy=current;
 			E.cx=editorRowRxToCx(row,match-row->render);
-			E.rowoff=E.numrows;
+			if(current<E.rowoff+3||current>=E.rowoff+E.screenrows-3){
+			E.rowoff=current-3;
+			if(E.rowoff<0) E.rowoff=0;
+			}
 			break;
 		}
 	}
