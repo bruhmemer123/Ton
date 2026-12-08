@@ -224,7 +224,7 @@ void editorFreeRow(erow *row){
 void editorDeleteRow(int at){
 	if(at<0||at>=E.numrows) return;
 	editorFreeRow(&E.row[at]);
-	memmove(&E.row[at],&E.row[at+1],sizeof(erow)*(E.numrows-at+1));
+	memmove(&E.row[at],&E.row[at+1],sizeof(erow)*(E.numrows-at-1));
 	E.numrows--;
 	E.dirty++;
 }
@@ -280,6 +280,13 @@ void editorInsertNewline(){
 	}
 	E.cy++;
 	E.cx=0;
+	
+	erow *prev=&E.row[E.cy-1];
+	int i=0;
+	while(i<prev->size&&(prev->chars[i]=='\t')){
+		editorInsertChar(prev->chars[i]);
+		i++;
+	}
 }
 
 void editorDeleteChar(){
