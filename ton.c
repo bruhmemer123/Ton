@@ -793,6 +793,14 @@ void editorProcessVisualKey(int c){
 			break;	
 	}
 }
+void editorCleanup(void) {
+	for (int i = 0; i < E.numrows; i++) {
+		editorFreeRow(&E.row[i]);
+        }
+	free(E.row);
+	free(E.filename);
+	free(E.yank_buf);
+}
 
 void editorProcessKeypress(){
 	static int quit_times = KILO_QUIT_TIMES;
@@ -806,6 +814,7 @@ void editorProcessKeypress(){
                                 quit_times--;
                                 return;
                         }
+			editorCleanup();
                         write(STDOUT_FILENO,"\x1b[2J", 4);
                         write(STDOUT_FILENO,"\x1b[H", 3);
                         exit(0);
