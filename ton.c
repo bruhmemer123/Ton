@@ -668,9 +668,66 @@ void editorMoveCursor(int key){
 	}
 }
 
-void editorPaste(){}
+void editorPaste(void){
+	if(!E.yank_buf) return;
+	
+	if(E.cy==E.numrows) editorInsertRow(E.cy,"",0);
+	else if(E.cx<E.row[E.cy].size) E.cx++;
+	
+	for(char *p=E.yank_buf;*p;p++){
+		if(*p=='\n'){
+			erow *row=&E.row[E.cy];
+			editorInsertRow(E.cy+1,&row->chars[E.cx],row->size-E.cx);
+			E.row[E.cy].size=E.cx;
+			E.row[E.cy].chars[E.cx]='\0';
+			editorUpdateRow(&E.row[E.cy++]);
+			E.cx=0;
 
-void editorCopy(){}
+		}
+		else{
+			editorRowInsertChar(&E.row[E.cy],E.cx++,*p);
+		}
+	}
+	if(E.cx>0) E.cx--;
+
+}
+
+void editorCopy(void){
+	if(E.numrows==0) return;
+	int sy=E.sel_cy;int sx=E.sel_cx;
+	int ey=E.cy;int ex=E.cx;
+	if(sy>ey||(sy==ey&&sx>ex)){
+		int ty=sy;sy=ey;ey=ty;
+		int tx=sx;sx=ex;ex=tx;		
+	}
+
+	if(sy>=E.numrows) return;
+	if(ey>=E.numrows){
+		ey=E.numrows-1;
+		ex=E.row[ey].size;
+	}
+	struct abuf yb=ABUF_INIT;
+	for(int y=sy;y<=ey;y++){
+		int start=(y==sy)?sx:0;
+		int end=(y==ey)?ex+1:E.row[y].size;
+		if(end>E.row[y].size) end=E.row[y].size;
+		if(end>start) abAppend(&yb,&E.row[y].chars[start],end-start);
+		if(y<ey) abAppend(&yb,"\n",1);
+	}
+	abAppend(&yb,"\0",1);
+	if (yb.len > 1) {
+		free(E.yank_buf);
+		E.yank_buf = yb.b;
+		editorSetStatusMessage("Copied %d bytes", yb.len - 1);
+    	}
+       	else {
+		abFree(&yb);
+		editorSetStatusMessage("Nothing selected");
+	}
+	E.cy=sy;
+	E.cx=sx;
+	
+}
 
 void editorProcessInsertKey(int c){
 	if(c=='\x1b'){
@@ -679,6 +736,9 @@ void editorProcessInsertKey(int c){
 		return;	
 	}
 	switch(c){
+		case '\t':
+			editorInsertChar(c);
+			break;
 		case '\r':
 			editorInsertNewline();
 			break;
@@ -721,7 +781,18 @@ void editorProcessNormalKey(int c){
 	}
 }
 
-void editorProcessVisualKey(int c){}
+void editorProcessVisualKey(int c){
+	switch(c){
+		case '\x1b':
+		case 'v':
+			E.mode=MODE_NORMAL;
+			break;
+		case 'y':
+			editorCopy();
+			E.mode=MODE_NORMAL;
+			break;	
+	}
+}
 
 void editorProcessKeypress(){
 	static int quit_times = KILO_QUIT_TIMES;
